@@ -1,0 +1,146 @@
+"""FastAPI application factory for the Storm Estimator API."""
+
+from __future__ import annotations
+
+import logging
+import os
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import AsyncIterator
+
+import pandas as pd
+import yaml
+from dotenv import load_dotenv
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from .routes import router
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Application startup/shutdown lifecycle."""
+    load_dotenv()
+
+    app.state.version = "0.1.0"
+    app.state.loaded_at = datetime.now(timezone.utc).isoformat()
+
+    # --- Load manifest ---
+    manifest_path = os.getenv("MANIFEST_PATH", "data/manifests/manifest.csv")
+    if Path(manifest_path).exists():
+        app.state.manifest = pd.read_csv(manifest_path)
+        logger.info("Manifest loaded: %d records from %s", len(app.state.manifest), manifest_path)
+    else:
+        app.state.manifest = None
+        logger.warning("Manifest not found at %s — API will run without data", manifest_path)
+
+    # --- Image root ---
+    data_dir = os.getenv("DATA_DIR", "data")
+    app.state.image_root = str(Path(data_dir) / "raw")
+
+    # --- Load model (optional — API can run without it) ---
+    checkpoint_path = os.getenv("CHECKPOINT_PATH", "artifacts/checkpoints/best_model.pt")
+    config_path = os.getenv("CONFIG_PATH", "configs/baseline.yaml")
+    app.state.checkpoint_path = checkpoint_path
+
+    if Path(checkpoint_path).exists() and Path(config_path).exists():
+        try:
+            with open(config_path) as f:
+                config = yaml.safe_load(f)
+
+            from ..inference.predict import StormPredictor
+
+            import torch
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            app.state.predictor = StormPredictor(
+                checkpoint_path=checkpoint_path,
+                config=config,
+                device=device,
+            )
+            logger.info("Model loaded from %s on %s", checkpoint_path, device)
+        except Exception as exc:
+            app.state.predictor = None
+            logger.warning("Failed to load model: %s", exc)
+    else:
+        app.state.predictor = None
+        logger.info("No checkpoint found — API running without prediction capability")
+
+    yield
+
+    # Cleanup
+    logger.info("Application shutdown complete")
+
+
+def create_app() -> FastAPI:
+    """Create and configure the FastAPI application."""
+    app = FastAPI(
+        title="Storm Estimator API",
+        description=(
+            "Tropical storm intensity estimation from satellite imagery. "
+            "⚠️ Research tool — not an official forecast system."
+        ),
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    # CORS middleware
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # Include API routes
+    app.include_router(router)
+
+    # Root endpoint
+    @app.get("/")
+    async def root() -> dict:
+        return {
+            "service": "Storm Estimator API",
+            "docs": "/docs",
+            "health": "/health",
+            "disclaimer": "Research estimate — not an official forecast",
+        }
+
+    # Global exception handler
+    @app.exception_handler(Exception)
+    async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        logger.error("Unhandled error: %s", exc, exc_info=True)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error", "error_code": "INTERNAL_ERROR"},
+        )
+
+    return app
+
+
+# ---------------------------------------------------------------------------
+# CLI entry point
+# ---------------------------------------------------------------------------
+
+app = create_app()
+
+if __name__ == "__main__":
+    import uvicorn
+
+    host = os.getenv("API_HOST", "0.0.0.0")
+    port = int(os.getenv("API_PORT", "8000"))
+    log_level = os.getenv("LOG_LEVEL", "info").lower()
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s | %(name)s | %(message)s")
+
+    uvicorn.run(
+        "storm_estimator.api.app:app",
+        host=host,
+        port=port,
+        log_level=log_level,
+        reload=False,
+    )
+
