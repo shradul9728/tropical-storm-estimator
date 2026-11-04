@@ -69,8 +69,14 @@ def prepare(
     # ------------------------------------------------------------------
     # 1. Load CSVs
     # ------------------------------------------------------------------
-    train_values_path = raw_dir / "train_values.csv"
-    train_labels_path = raw_dir / "train_labels.csv"
+    # Check both possible locations for CSV files
+    csv_dir = raw_dir / "csv"
+    if csv_dir.exists():
+        train_values_path = csv_dir / "train_values.csv"
+        train_labels_path = csv_dir / "train_labels.csv"
+    else:
+        train_values_path = raw_dir / "train_values.csv"
+        train_labels_path = raw_dir / "train_labels.csv"
 
     if not train_values_path.exists():
         logger.error("Missing %s — download competition data first.", train_values_path)
@@ -83,6 +89,14 @@ def prepare(
     train_values = pd.read_csv(train_values_path)
     logger.info("Reading %s", train_labels_path)
     train_labels = pd.read_csv(train_labels_path)
+
+    # Normalize column names: "Image ID" → "image_id", "Storm ID" → "storm_id", etc.
+    def _norm_cols(df: pd.DataFrame) -> pd.DataFrame:
+        df.columns = [c.lower().replace(" ", "_") for c in df.columns]
+        return df
+
+    train_values = _norm_cols(train_values)
+    train_labels = _norm_cols(train_labels)
 
     logger.info(
         "train_values: %d rows, columns: %s", len(train_values), list(train_values.columns)

@@ -6,7 +6,7 @@ experiment:
 data:
   manifest_path: "data/manifests/manifest.csv"
   split_path: "splits/split_v1.json"
-  image_root: "data/raw/images/"
+  image_root: "data/raw/"
   resize: [224, 224]
   normalize: "dataset"
   channels: 3

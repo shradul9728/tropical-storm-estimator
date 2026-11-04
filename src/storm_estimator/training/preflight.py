@@ -118,8 +118,11 @@ def inspect_dataset(data_dir: str | Path) -> dict[str, Any]:
     ) if image_files else 0
 
     # Check CSV files
+    csv_dir = data_dir / "raw" / "csv"
+    if not csv_dir.exists():
+        csv_dir = data_dir / "raw"
     for csv_name in ["train_values.csv", "train_labels.csv", "test_values.csv"]:
-        csv_path = data_dir / "raw" / csv_name
+        csv_path = csv_dir / csv_name
         info[f"{csv_name}_exists"] = csv_path.exists()
         if csv_path.exists():
             info[f"{csv_name}_size_mb"] = round(csv_path.stat().st_size / (1024 ** 2), 2)
