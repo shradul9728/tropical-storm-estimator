@@ -1,6 +1,6 @@
 # Hardware / GPU Preflight Report
 
-Generated: 2026-11-04T05:23:11.294552+00:00
+Generated: 2026-11-04T11:55:29.219600+00:00
 
 
 ## 1. System Information
@@ -10,26 +10,31 @@ Generated: 2026-11-04T05:23:11.294552+00:00
 - **cpu_cores_physical**: 8
 - **cpu_cores_logical**: 16
 - **ram_total_gb**: 15.29
-- **ram_available_gb**: 3.79
+- **ram_available_gb**: 1.03
 - **disk_total_gb**: 585.94
-- **disk_free_gb**: 131.04
+- **disk_free_gb**: 125.88
 
 ## 2. Python & PyTorch Environment
 
 - **python_version**: 3.14.6 (tags/v3.14.6:c63aec6, Jun 10 2026, 10:26:10) [MSC v.1944 64 bit (AMD64)]
-- **torch_version**: 2.15.0+cpu
-- **torchvision_version**: 0.29.2+cpu
-- **cuda_available**: False
-- **cuda_version**: N/A
-- **gpu_count**: 0
+- **torch_version**: 2.15.0.dev20260907+cu126
+- **torchvision_version**: 0.30.0.dev20260906+cu126
+- **cuda_available**: True
+- **cuda_version**: 12.6
+- **cudnn_version**: 91002
+- **gpu_count**: 1
+
+### GPU Details
+
+- GPU 0: NVIDIA GeForce RTX 4060 Laptop GPU — 8.0 GB total, 6.94 GB free
 
 ## 3. Dataset Inspection
 
 - **images_found**: True
-- **image_count**: 4770
+- **image_count**: 82387
 - **sample_dimensions**: [(366, 366), (366, 366), (366, 366), (366, 366), (366, 366)]...
-- **sample_file_sizes_kb**: [16.1, 16.3, 16.5, 16.4, 16.0]...
-- **total_dataset_size_gb**: 0.06
+- **sample_file_sizes_kb**: [16.0, 15.9, 15.7, 15.5, 15.6]...
+- **total_dataset_size_gb**: 1.48
 - **train_values.csv_exists**: True
 - **train_values.csv_size_mb**: 1.46
 - **train_labels.csv_exists**: True
@@ -48,31 +53,30 @@ Generated: 2026-11-04T05:23:11.294552+00:00
 
 ## 5. Smoke Test
 
-- **forward_time_ms**: 94.2
-- **loss_value**: 846.2406005859375
+- **forward_time_ms**: 476.5
+- **loss_value**: 3400.367431640625
 - **loss_is_finite**: True
-- **backward_time_ms**: 129.8
+- **backward_time_ms**: 175.7
 - **gradients_finite**: True
 - **checkpoint_reload_match**: False
+- **peak_vram_mb**: 351.0
 - **status**: PASS
 
 ## 6. Recommendations
 
-- **Recommended device**: cpu
-- **Recommended batch_size**: 8
+- **Recommended device**: cuda
+- **Recommended batch_size**: 32
 - **Recommended precision**: fp32
 - **Recommended num_workers**: 4
-- **Fallback**: If VRAM is insufficient, use gradient accumulation or reduce batch size to 4
+- **Fallback**: If VRAM is insufficient, use gradient accumulation or reduce batch size to 16
 
 ## 7. Verdict
 
 
-### **CONDITIONAL GO**
+### **GO**
 
-No GPU detected. Training on CPU is possible but will be very slow. Consider reducing epochs, using a smaller model, or obtaining GPU access.
+All checks passed. System is ready for training.
 
-**Issues:**
-- ⚠️ No GPU available — training will be slow
 
 ---
 ⚠️ **Full training remains BLOCKED until an authorized human reviews this report and explicitly approves.**

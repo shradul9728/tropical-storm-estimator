@@ -19,17 +19,18 @@ model:
   freeze_encoder: false
 
 training:
-  batch_size: 32
+  batch_size: 32             # RTX 4060 8GB handles this comfortably with fp16
   learning_rate: 0.001
   weight_decay: 0.0001
   optimizer: "adam"
   scheduler: "cosine"
-  epochs: 50
+  epochs: 50                 # full training with GPU
   early_stopping_patience: 10
   loss: "mse"                # "mse" | "huber"
   target_scaling: "none"     # "none" | "standardize" | "minmax"
   num_workers: 4
-  precision: "fp32"          # "fp32" | "fp16" | "bf16"
+  precision: "fp16"          # RTX 4060 Ada Lovelace has excellent fp16 support
+  pin_memory: true           # faster host→device transfer
 
 checkpointing:
   save_dir: "artifacts/checkpoints/"

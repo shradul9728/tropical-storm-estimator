@@ -66,7 +66,7 @@ def collect_python_info() -> dict[str, Any]:
             gpu = {
                 "index": i,
                 "name": torch.cuda.get_device_name(i),
-                "total_vram_gb": round(_bytes_to_gb(torch.cuda.get_device_properties(i).total_mem), 2),
+                "total_vram_gb": round(_bytes_to_gb(torch.cuda.get_device_properties(i).total_memory), 2),
             }
             # Attempt to measure free VRAM
             try:
