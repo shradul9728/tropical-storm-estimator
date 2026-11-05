@@ -13,7 +13,7 @@ This project predicts maximum sustained wind speed (in knots) from single-band i
 - 🧠 ResNet-18 baseline single-frame regression model
 - 🔄 Optional CNN+GRU temporal sequence model
 - 📊 Per-intensity-band evaluation (TD, TS, Cat1–Cat3+)
-- 🌐 REST API (FastAPI) for predictions
+- 🌐 REST API (FastAPI) for predictionsa
 - 💻 Interactive web dashboard (Next.js)
 - 🔒 Storm-grouped splits to prevent data leakage
 

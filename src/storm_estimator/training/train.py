@@ -129,6 +129,58 @@ class Trainer:
         # Training history
         self.history: list[dict[str, float]] = []
 
+        # Resume state (set by resume_from_checkpoint)
+        self._start_epoch: int = 1
+
+    def resume_from_checkpoint(self, checkpoint_path: str | Path) -> dict[str, Any]:
+        """Load model, optimizer, and scheduler state from a checkpoint to resume training.
+
+        Parameters
+        ----------
+        checkpoint_path : str | Path
+            Path to the checkpoint file (e.g. ``last_model.pt``).
+
+        Returns
+        -------
+        dict
+            Checkpoint metadata (epoch, metrics, etc.).
+        """
+        from .checkpoint import load_checkpoint
+
+        checkpoint_path = Path(checkpoint_path)
+        if not checkpoint_path.exists():
+            raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
+
+        metadata = load_checkpoint(
+            checkpoint_path,
+            model=self.model,
+            optimizer=self.optimizer,
+            device=str(self.device),
+        )
+
+        resumed_epoch = metadata.get("epoch", 0)
+        self._start_epoch = resumed_epoch + 1
+
+        # Advance the scheduler to the correct position
+        if self.scheduler is not None:
+            for _ in range(resumed_epoch):
+                self.scheduler.step()
+
+        # Restore best metric from checkpoint if available
+        ckpt_metrics = metadata.get("metrics", {})
+        metric_key = self.ckpt_cfg.get("metric", "val_rmse")
+        if metric_key in ckpt_metrics:
+            self.ckpt_manager.best_value = ckpt_metrics[metric_key]
+            self.ckpt_manager.best_epoch = resumed_epoch
+
+        logger.info(
+            "Resumed from checkpoint at epoch %d (best %s=%.4f)",
+            resumed_epoch,
+            metric_key,
+            self.ckpt_manager.best_value,
+        )
+        return metadata
+
     def train_one_epoch(self) -> float:
         """Run one training epoch.
 
@@ -221,11 +273,11 @@ class Trainer:
         seed = self.config.get("experiment", {}).get("seed", 42)
         seed_everything(seed)
 
-        logger.info("Starting training: %d epochs, device=%s", self.epochs, self.device)
+        logger.info("Starting training: epochs %d→%d, device=%s", self._start_epoch, self.epochs, self.device)
         start_time = time.time()
         epochs_without_improvement = 0
 
-        for epoch in range(1, self.epochs + 1):
+        for epoch in range(self._start_epoch, self.epochs + 1):
             epoch_start = time.time()
 
             # Train
@@ -315,6 +367,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train a storm intensity model")
     parser.add_argument("--config", type=str, required=True, help="Path to YAML config")
     parser.add_argument("--device", type=str, default="auto", help="Device: cpu, cuda, auto")
+    parser.add_argument(
+        "--resume", type=str, default=None,
+        help="Path to checkpoint to resume from (e.g. artifacts/checkpoints/last_model.pt)",
+    )
     args = parser.parse_args()
 
     with open(args.config) as f:
@@ -353,5 +409,10 @@ if __name__ == "__main__":
         device=device,
         run_dir=f"artifacts/runs/{run_name}",
     )
+
+    # Resume from checkpoint if requested
+    if args.resume:
+        trainer.resume_from_checkpoint(args.resume)
+
     trainer.fit()
 
