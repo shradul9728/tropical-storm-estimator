@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import io
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request
+import numpy as np
+from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, File
 from fastapi.responses import FileResponse
+from PIL import Image
 
 from ..data.schema import classify_intensity, get_default_bands
 from .schemas import (
     ActiveModelResponse,
     ErrorResponse,
     HealthResponse,
+    ImageInfo,
     PredictionRequest,
     PredictionResponse,
     PredictionResult,
@@ -24,6 +28,7 @@ from .schemas import (
     StormListResponse,
     StormTimelinePoint,
     StormTimelineResponse,
+    UploadPredictionResponse,
 )
 
 logger = logging.getLogger(__name__)
@@ -272,6 +277,151 @@ async def storm_timeline(request: Request, storm_id: str) -> StormTimelineRespon
         points=points,
         model_version=model_ver,
         target_unit="knots",
+    )
+
+
+# ---------------------------------------------------------------------------
+# POST /api/v1/predict/upload
+# ---------------------------------------------------------------------------
+
+_ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".nc"}
+_MIN_DIM = 50
+_MAX_DIM = 2000
+_MAX_ASPECT_RATIO = 2.0  # reject very non-square images
+_HIGH_SATURATION_THRESHOLD = 40  # mean saturation above this → likely a photo
+
+
+def _validate_satellite_image(img: Image.Image, filename: str) -> Image.Image:
+    """Validate that *img* looks like a satellite IR image.
+
+    Returns the (possibly converted) grayscale image, or raises
+    ``HTTPException(422)`` with a human-readable explanation.
+    """
+    width, height = img.size
+
+    # --- dimension checks ---------------------------------------------------
+    if width < _MIN_DIM or height < _MIN_DIM:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Invalid image: dimensions {width}×{height} are too small. "
+                "Satellite images should be at least 50×50 pixels."
+            ),
+        )
+    if width > _MAX_DIM or height > _MAX_DIM:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Invalid image: dimensions {width}×{height} are too large. "
+                "Please upload an image smaller than 2000×2000 pixels."
+            ),
+        )
+
+    # --- aspect-ratio check --------------------------------------------------
+    aspect = max(width, height) / max(min(width, height), 1)
+    if aspect > _MAX_ASPECT_RATIO:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Invalid image: aspect ratio {aspect:.1f}:1 is too extreme. "
+                "Satellite images are typically roughly square."
+            ),
+        )
+
+    # --- colour / saturation checks (only meaningful for RGB) ----------------
+    if img.mode in ("RGB", "RGBA"):
+        rgb = img.convert("RGB")
+        arr = np.array(rgb, dtype=np.float32)
+
+        # Check colour saturation via a simple HSV-style metric
+        r, g, b = arr[..., 0], arr[..., 1], arr[..., 2]
+        cmax = np.maximum(np.maximum(r, g), b)
+        cmin = np.minimum(np.minimum(r, g), b)
+        diff = cmax - cmin
+        # saturation = diff / cmax (avoid div-by-zero)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            saturation = np.where(cmax > 0, diff / cmax, 0.0)
+        mean_sat = float(np.mean(saturation) * 100)
+
+        if mean_sat > _HIGH_SATURATION_THRESHOLD:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Invalid image: This does not appear to be a satellite "
+                    "infrared image. Please upload a single-channel grayscale "
+                    "satellite image (PNG/JPEG)."
+                ),
+            )
+
+        # Also check colour variance — high variance ⇒ likely a photo
+        channel_std = float(np.std(diff))
+        if channel_std > 50:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Invalid image: This does not appear to be a satellite "
+                    "infrared image. Please upload a single-channel grayscale "
+                    "satellite image (PNG/JPEG)."
+                ),
+            )
+
+    return img
+
+
+@router.post(
+    "/api/v1/predict/upload",
+    response_model=UploadPredictionResponse,
+    responses={422: {"model": ErrorResponse}},
+)
+async def predict_upload(
+    request: Request,
+    file: UploadFile = File(...),
+) -> UploadPredictionResponse:
+    """Accept an uploaded satellite image and return a wind-speed prediction."""
+    predictor = _get_attr(request, "predictor")
+    if predictor is None:
+        raise HTTPException(status_code=503, detail="No model loaded")
+
+    # --- extension check -----------------------------------------------------
+    filename = file.filename or ""
+    ext = Path(filename).suffix.lower()
+    if ext not in _ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Unsupported file type '{ext}'. "
+                f"Accepted formats: {', '.join(sorted(_ALLOWED_EXTENSIONS))}."
+            ),
+        )
+
+    # --- read & open ---------------------------------------------------------
+    contents = await file.read()
+    try:
+        img = Image.open(io.BytesIO(contents))
+        img.load()  # force decode
+    except Exception:
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid image: the file could not be decoded as an image.",
+        )
+
+    original_mode = img.mode
+    width, height = img.size
+
+    # --- satellite-specific validation ---------------------------------------
+    _validate_satellite_image(img, filename)
+
+    # --- prediction ----------------------------------------------------------
+    gray = img.convert("L")
+    pred = predictor.predict_single(gray)
+    bands = get_default_bands()
+    band = classify_intensity(pred, bands)
+
+    return UploadPredictionResponse(
+        predicted_wind_speed=round(pred, 2),
+        predicted_band=band,
+        model_version=predictor.model_version,
+        image_info=ImageInfo(width=width, height=height, mode=original_mode),
     )
 
 

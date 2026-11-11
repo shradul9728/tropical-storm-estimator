@@ -127,6 +127,27 @@ class RunSummaryResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Upload prediction
+# ---------------------------------------------------------------------------
+
+class ImageInfo(BaseModel):
+    width: int
+    height: int
+    mode: str
+
+
+class UploadPredictionResponse(BaseModel):
+    predicted_wind_speed: float
+    predicted_band: str
+    confidence_note: str = (
+        "Single-image estimate; accuracy improves with temporal sequences."
+    )
+    model_version: str
+    disclaimer: str = "Research estimate — not an official forecast"
+    image_info: ImageInfo
+
+
+# ---------------------------------------------------------------------------
 # Errors
 # ---------------------------------------------------------------------------
 
