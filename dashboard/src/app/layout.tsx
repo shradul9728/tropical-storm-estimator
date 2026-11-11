@@ -31,7 +31,7 @@ export default function RootLayout({
           rel="stylesheet"
         />
       </head>
-      <body className="bg-background text-on-surface font-inter text-body-md min-h-screen">
+      <body className="bg-background text-on-surface font-body-md min-h-screen selection:bg-primary-container selection:text-on-primary-container">
         <Header />
         <main className="w-full pt-28 bg-background min-h-screen">
           {children}
