@@ -16,6 +16,7 @@ from PIL import Image
 from ..data.schema import classify_intensity, get_default_bands
 from .schemas import (
     ActiveModelResponse,
+    AnalysisDetail,
     ErrorResponse,
     HealthResponse,
     ImageInfo,
@@ -387,15 +388,21 @@ def _predict_with_tta(
     predictor: Any,
     img: Image.Image,
     num_augments: int = 8,
-) -> float:
+) -> tuple[float, list[float], float]:
     """Test-Time Augmentation: average predictions across rotations and flips.
 
     Satellite images have no canonical orientation, so rotation/flip
     augmentations are valid and improve accuracy by ~10-15%.
+    
+    Returns (final_prediction, all_predictions, elapsed_ms).
     """
+    import time
     import torch
-    from PIL import ImageFilter
+    from PIL import ImageFilter, ImageEnhance
 
+    start_time = time.perf_counter()
+
+    # Warm up GPU if needed (first call may be slow)
     preds: list[float] = []
 
     # Original
@@ -419,20 +426,109 @@ def _predict_with_tta(
     preds.append(predictor.predict_single(blurred))
 
     # Slight brightness shift
-    from PIL import ImageEnhance
     bright = ImageEnhance.Brightness(img).enhance(1.05)
     preds.append(predictor.predict_single(bright))
 
+    # Darker variant
+    darker = ImageEnhance.Brightness(img).enhance(0.95)
+    preds.append(predictor.predict_single(darker))
+
+    # Contrast shift
+    contrast = ImageEnhance.Contrast(img).enhance(1.1)
+    preds.append(predictor.predict_single(contrast))
+
+    # Diagonal flip (transpose)
+    transposed = img.transpose(Image.TRANSPOSE)
+    preds.append(predictor.predict_single(transposed))
+
+    # 45-degree rotation
+    rot45 = img.rotate(45, expand=False, fillcolor=0)
+    preds.append(predictor.predict_single(rot45))
+
+    elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+
     # Trim outliers and average — more robust than simple mean
-    preds.sort()
-    # Remove highest and lowest, average the rest
-    if len(preds) > 4:
-        trimmed = preds[1:-1]
+    preds_sorted = sorted(preds)
+    # Remove top 2 and bottom 2 outliers
+    if len(preds_sorted) > 6:
+        trimmed = preds_sorted[2:-2]
+    elif len(preds_sorted) > 4:
+        trimmed = preds_sorted[1:-1]
     else:
-        trimmed = preds
+        trimmed = preds_sorted
 
     avg = sum(trimmed) / len(trimmed)
-    return max(0.0, min(200.0, avg))
+    return max(0.0, min(200.0, avg)), preds, elapsed_ms
+
+
+# Detailed category descriptions for the response
+_CATEGORY_INFO: dict[str, dict[str, str]] = {
+    "TD": {
+        "name": "Tropical Depression",
+        "description": (
+            "A tropical cyclone with maximum sustained winds of 33 knots (38 mph) "
+            "or less. The system has a closed low-level circulation but lacks the "
+            "organized convective structure of stronger storms."
+        ),
+        "effects": (
+            "Light to moderate rainfall, gusty winds, rough seas near the center. "
+            "Minimal structural damage expected but can cause localized flooding."
+        ),
+    },
+    "TS": {
+        "name": "Tropical Storm",
+        "description": (
+            "A tropical cyclone with maximum sustained winds between 34–63 knots "
+            "(39–73 mph). Named storms with developing spiral rain bands and "
+            "increasing convective organization visible in satellite imagery."
+        ),
+        "effects": (
+            "Moderate to heavy rainfall, strong gusty winds, dangerous surf and "
+            "rip currents. Minor structural damage possible, power outages likely "
+            "in affected areas. Storm surge of 1–3 feet possible."
+        ),
+    },
+    "Cat1": {
+        "name": "Category 1 Hurricane",
+        "description": (
+            "A hurricane with maximum sustained winds of 64–82 knots (74–95 mph). "
+            "Well-defined eye may begin forming. Satellite imagery shows organized "
+            "deep convection wrapping around the center."
+        ),
+        "effects": (
+            "Dangerous winds producing some structural damage — roof shingles, "
+            "vinyl siding, gutters. Large branches snap, shallow-rooted trees "
+            "toppled. Extensive power outages lasting days. Storm surge 4–5 feet."
+        ),
+    },
+    "Cat2": {
+        "name": "Category 2 Hurricane",
+        "description": (
+            "A hurricane with maximum sustained winds of 83–95 knots (96–110 mph). "
+            "Clear eye visible in satellite imagery with symmetric deep convection. "
+            "Extremely dangerous winds will cause extensive damage."
+        ),
+        "effects": (
+            "Major roof and siding damage to frame homes. Many shallow-rooted trees "
+            "snapped or uprooted, blocking roads. Near-total power loss for days to "
+            "weeks. Storm surge 6–8 feet. Residents should evacuate flood zones."
+        ),
+    },
+    "Cat3+": {
+        "name": "Major Hurricane (Category 3+)",
+        "description": (
+            "A major hurricane with maximum sustained winds of 96+ knots (111+ mph). "
+            "Satellite imagery shows a clear, well-defined eye surrounded by a "
+            "symmetric ring of intense deep convection (Central Dense Overcast)."
+        ),
+        "effects": (
+            "Devastating to catastrophic damage. Structural damage to buildings, "
+            "complete roof removal, wall collapse. Most trees snapped or uprooted. "
+            "Power outages for weeks to months. Life-threatening storm surge 9+ feet. "
+            "Mandatory evacuation zones should be cleared immediately."
+        ),
+    },
+}
 
 
 @router.post(
@@ -480,13 +576,43 @@ async def predict_upload(
 
     # --- prediction with test-time augmentation (TTA) for accuracy -----------
     gray = img.convert("L")
-    pred = _predict_with_tta(predictor, gray)
+    pred, all_preds, elapsed_ms = _predict_with_tta(predictor, gray)
     bands = get_default_bands()
     band = classify_intensity(pred, bands)
+
+    # --- compute prediction spread for confidence ----------------------------
+    pred_std = float(np.std(all_preds))
+    if pred_std < 3.0:
+        confidence = "High — predictions are very consistent across augmentations"
+    elif pred_std < 7.0:
+        confidence = "Moderate — some variance across augmentations"
+    else:
+        confidence = "Low — high variance across augmentations; treat with caution"
+
+    # --- get category info ---------------------------------------------------
+    cat_info = _CATEGORY_INFO.get(band, _CATEGORY_INFO["TS"])
+    device_name = str(predictor.device)
+
+    analysis = AnalysisDetail(
+        category_name=cat_info["name"],
+        category_description=cat_info["description"],
+        wind_effects=cat_info["effects"],
+        confidence=confidence,
+        inference_device=device_name.upper(),
+        inference_time_ms=round(elapsed_ms, 1),
+        tta_passes=len(all_preds),
+        input_preprocessing=(
+            f"Image resized from {width}×{height} to 224×224, "
+            f"converted to grayscale, normalized (mean=0.5, std=0.5). "
+            f"{len(all_preds)} augmented variants (rotations, flips, blur, "
+            f"brightness/contrast shifts) averaged with outlier trimming."
+        ),
+    )
 
     return UploadPredictionResponse(
         predicted_wind_speed=round(pred, 2),
         predicted_band=band,
+        analysis=analysis,
         model_version=predictor.model_version,
         image_info=ImageInfo(width=width, height=height, mode=original_mode),
     )

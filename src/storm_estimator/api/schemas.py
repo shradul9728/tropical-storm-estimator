@@ -136,12 +136,22 @@ class ImageInfo(BaseModel):
     mode: str
 
 
+class AnalysisDetail(BaseModel):
+    """Detailed explanation of the prediction."""
+    category_name: str
+    category_description: str
+    wind_effects: str
+    confidence: str
+    inference_device: str
+    inference_time_ms: float
+    tta_passes: int
+    input_preprocessing: str
+
+
 class UploadPredictionResponse(BaseModel):
     predicted_wind_speed: float
     predicted_band: str
-    confidence_note: str = (
-        "Single-image estimate; accuracy improves with temporal sequences."
-    )
+    analysis: AnalysisDetail
     model_version: str
     disclaimer: str = "Research estimate — not an official forecast"
     image_info: ImageInfo
