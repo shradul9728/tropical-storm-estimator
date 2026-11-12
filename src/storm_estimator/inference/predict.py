@@ -90,8 +90,19 @@ class StormPredictor:
             Predicted wind speed in knots.
         """
         img = self._load_image(image)
-        tensor = self.transform(img).unsqueeze(0).to(self.device)  # (1, C, H, W)
-        pred = self.model(tensor).item()
+        tensor = self.transform(img).unsqueeze(0)
+
+        # Try primary device, fall back to CPU on CUDA errors
+        try:
+            tensor_dev = tensor.to(self.device)
+            pred = self.model(tensor_dev).item()
+        except (RuntimeError, torch.AcceleratorError):
+            logger.warning("CUDA error — falling back to CPU for inference")
+            self.model.to("cpu")
+            self.device = torch.device("cpu")
+            tensor_dev = tensor.to(self.device)
+            pred = self.model(tensor_dev).item()
+
         return self._clamp(pred)
 
     @torch.no_grad()
@@ -113,8 +124,16 @@ class StormPredictor:
             img = self._load_image(img_path)
             tensors.append(self.transform(img))
 
-        batch = torch.stack(tensors).to(self.device)  # (B, C, H, W)
-        preds = self.model(batch).squeeze(-1).cpu().tolist()
+        batch = torch.stack(tensors)
+        try:
+            batch_dev = batch.to(self.device)
+            preds = self.model(batch_dev).squeeze(-1).cpu().tolist()
+        except (RuntimeError, torch.AcceleratorError):
+            logger.warning("CUDA error — falling back to CPU for batch inference")
+            self.model.to("cpu")
+            self.device = torch.device("cpu")
+            batch_dev = batch.to(self.device)
+            preds = self.model(batch_dev).squeeze(-1).cpu().tolist()
         return [self._clamp(p) for p in preds]
 
     @torch.no_grad()

@@ -285,14 +285,10 @@ async def storm_timeline(request: Request, storm_id: str) -> StormTimelineRespon
 # ---------------------------------------------------------------------------
 
 _ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".nc"}
-_MIN_DIM = 50
-_MAX_DIM = 2000
-_MAX_ASPECT_RATIO = 1.5  # satellite images are nearly square
-_HIGH_SATURATION_THRESHOLD = 15  # tightened — satellite IR is essentially grayscale
 _REJECT_MSG = (
     "Invalid image: This does not appear to be a satellite infrared image. "
-    "Please upload a single-channel grayscale satellite image (PNG/JPEG) "
-    "showing cloud patterns from a weather satellite."
+    "Satellite IR images are single-channel grayscale showing cloud patterns. "
+    "Please upload a grayscale satellite image (PNG/JPEG)."
 )
 
 
@@ -300,141 +296,91 @@ def _validate_satellite_image(img: Image.Image, filename: str) -> None:
     """Validate that *img* looks like a satellite IR image.
 
     Raises ``HTTPException(422)`` with a human-readable explanation
-    if the image fails any heuristic check.
+    if the image fails any check.
+
+    Strategy: Real satellite IR images from GOES/Himawari are ALWAYS
+    single-channel grayscale. Any image with colour information (R != G != B)
+    is immediately rejected. This is the single most reliable filter.
     """
     width, height = img.size
 
-    # --- dimension checks ---------------------------------------------------
-    if width < _MIN_DIM or height < _MIN_DIM:
+    # --- 1. Dimension checks ------------------------------------------------
+    if width < 50 or height < 50:
         raise HTTPException(
             status_code=422,
-            detail=(
-                f"Invalid image: dimensions {width}×{height} are too small. "
-                "Satellite images should be at least 50×50 pixels."
-            ),
+            detail=f"Invalid image: {width}×{height} is too small. Min 50×50.",
         )
-    if width > _MAX_DIM or height > _MAX_DIM:
+    if width > 2000 or height > 2000:
         raise HTTPException(
             status_code=422,
-            detail=(
-                f"Invalid image: dimensions {width}×{height} are too large. "
-                "Please upload an image smaller than 2000×2000 pixels."
-            ),
+            detail=f"Invalid image: {width}×{height} is too large. Max 2000×2000.",
         )
 
-    # --- aspect-ratio check --------------------------------------------------
+    # --- 2. Aspect ratio (satellite images are square or near-square) -------
     aspect = max(width, height) / max(min(width, height), 1)
-    if aspect > _MAX_ASPECT_RATIO:
+    if aspect > 1.5:
         raise HTTPException(
             status_code=422,
             detail=(
-                f"Invalid image: aspect ratio {aspect:.1f}:1 is too extreme. "
-                "Satellite images are typically square or nearly square."
+                f"Invalid image: aspect ratio {aspect:.1f}:1. "
+                "Satellite images are typically square. Please crop to square."
             ),
         )
 
-    # --- convert to grayscale array for analysis ----------------------------
+    # --- 3. COLOR CHECK — THE KEY FILTER ------------------------------------
+    # Satellite IR images are ALWAYS grayscale. If the image has any colour
+    # content (R, G, B channels differ), it's NOT a satellite image.
+    if img.mode in ("RGB", "RGBA"):
+        rgb = img.convert("RGB")
+        arr = np.array(rgb, dtype=np.float32)
+        r, g, b = arr[..., 0], arr[..., 1], arr[..., 2]
+
+        # Check if R ≈ G ≈ B (truly grayscale stored as RGB)
+        rg_diff = float(np.mean(np.abs(r - g)))
+        gb_diff = float(np.mean(np.abs(g - b)))
+        rb_diff = float(np.mean(np.abs(r - b)))
+        max_channel_diff = max(rg_diff, gb_diff, rb_diff)
+
+        # Satellite IR saved as RGB will have R==G==B (diff < 2).
+        # Any real photo will have channel differences > 3.
+        if max_channel_diff > 3.0:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Invalid image: This is a colour image (not grayscale). "
+                    "Satellite infrared images are single-channel grayscale. "
+                    "Photos, screenshots, and documents are not accepted. "
+                    "Please upload a grayscale satellite IR image."
+                ),
+            )
+
+    # --- 4. Brightness check ------------------------------------------------
     gray = img.convert("L")
     arr_gray = np.array(gray, dtype=np.float32)
-
-    # --- brightness check: satellite IR images are mostly DARK ---------------
-    # Satellite infrared images show ocean (dark) + clouds (bright patterns).
-    # Documents, photos of text, screenshots are mostly bright (white bg).
     mean_brightness = float(np.mean(arr_gray))
-    bright_pixel_ratio = float(np.mean(arr_gray > 200))  # fraction > 200/255
 
     if mean_brightness > 180:
         raise HTTPException(
             status_code=422,
             detail=(
-                "Invalid image: The image is too bright (mean intensity "
-                f"{mean_brightness:.0f}/255). Satellite IR images are "
-                "predominantly dark. This looks like a document, screenshot, "
-                "or regular photo."
+                f"Invalid image: too bright (mean={mean_brightness:.0f}/255). "
+                "Satellite IR images are predominantly dark."
             ),
         )
 
-    if bright_pixel_ratio > 0.5:
+    if float(np.mean(arr_gray > 200)) > 0.5:
         raise HTTPException(
             status_code=422,
-            detail=(
-                "Invalid image: Over 50% of pixels are near-white. "
-                "Satellite IR images are mostly dark with bright cloud "
-                "patterns. This looks like a document or screenshot."
-            ),
+            detail="Invalid image: over 50% of pixels are near-white. Not satellite IR.",
         )
 
-    # --- edge density: documents/text have extremely high edge density -------
-    # Use Laplacian variance — text/documents have very high values
-    from scipy import ndimage
-    laplacian = ndimage.laplace(arr_gray)
-    laplacian_var = float(np.var(laplacian))
-
-    if laplacian_var > 2000:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                "Invalid image: Detected high-frequency patterns (text, "
-                "sharp edges, or fine detail) that are inconsistent with "
-                "satellite imagery. Please upload a satellite IR image."
-            ),
-        )
-
-    # --- intensity histogram: satellite images should NOT be bimodal --------
-    # with a huge peak at 255 (documents are mostly white with black text)
-    hist, _ = np.histogram(arr_gray, bins=16, range=(0, 256))
-    hist_norm = hist / hist.sum()
-    # If the brightest bin has > 30% of pixels → likely a document
-    if hist_norm[-1] > 0.30:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                "Invalid image: The intensity distribution suggests this is "
-                "a document or screenshot, not a satellite image."
-            ),
-        )
-
-    # --- standard deviation: satellite images have moderate variance ----------
-    # Very low std = solid color / blank; satellite images have texture
+    # --- 5. Contrast check --------------------------------------------------
     std_val = float(np.std(arr_gray))
     if std_val < 10:
         raise HTTPException(
             status_code=422,
-            detail=(
-                "Invalid image: The image has very little contrast "
-                f"(std={std_val:.1f}). Satellite images show cloud "
-                "patterns with moderate contrast."
-            ),
+            detail=f"Invalid image: very low contrast (std={std_val:.1f}). Not satellite IR.",
         )
-
-    # --- colour / saturation checks (only meaningful for RGB) ----------------
-    if img.mode in ("RGB", "RGBA"):
-        rgb = img.convert("RGB")
-        arr = np.array(rgb, dtype=np.float32)
-
-        r, g, b = arr[..., 0], arr[..., 1], arr[..., 2]
-        cmax = np.maximum(np.maximum(r, g), b)
-        cmin = np.minimum(np.minimum(r, g), b)
-        diff = cmax - cmin
-
-        with np.errstate(divide="ignore", invalid="ignore"):
-            saturation = np.where(cmax > 0, diff / cmax, 0.0)
-        mean_sat = float(np.mean(saturation) * 100)
-
-        if mean_sat > _HIGH_SATURATION_THRESHOLD:
-            raise HTTPException(status_code=422, detail=_REJECT_MSG)
-
-        # High colour variance → photo, not satellite
-        channel_std = float(np.std(diff))
-        if channel_std > 30:
-            raise HTTPException(status_code=422, detail=_REJECT_MSG)
-
-        # Check if channels diverge much — satellite IR has R≈G≈B
-        channel_diff = float(
-            np.mean(np.abs(r - g)) + np.mean(np.abs(g - b)) + np.mean(np.abs(r - b))
-        ) / 3.0
-        if channel_diff > 20:
-            raise HTTPException(status_code=422, detail=_REJECT_MSG)
 
 
 def _predict_with_tta(

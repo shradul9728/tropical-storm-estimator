@@ -55,7 +55,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             from ..inference.predict import StormPredictor
 
             import torch
-            device = "cuda" if torch.cuda.is_available() else "cpu"
+            device = "cpu"  # Start on CPU for reliability; GPU fallback can be added
+            if torch.cuda.is_available():
+                try:
+                    # Quick CUDA sanity check
+                    torch.zeros(1, device="cuda")
+                    device = "cuda"
+                except Exception:
+                    logger.warning("CUDA available but not working — using CPU")
+                    device = "cpu"
             app.state.predictor = StormPredictor(
                 checkpoint_path=checkpoint_path,
                 config=config,
