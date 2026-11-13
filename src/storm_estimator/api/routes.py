@@ -592,6 +592,8 @@ async def predict_upload(
     # --- get category info ---------------------------------------------------
     cat_info = _CATEGORY_INFO.get(band, _CATEGORY_INFO["TS"])
     device_name = str(predictor.device)
+    gpu_name = _get_attr(request, "gpu_name", "Unknown")
+    gpu_vram = _get_attr(request, "gpu_vram_mib", 0)
 
     analysis = AnalysisDetail(
         category_name=cat_info["name"],
@@ -599,6 +601,8 @@ async def predict_upload(
         wind_effects=cat_info["effects"],
         confidence=confidence,
         inference_device=device_name.upper(),
+        gpu_name=gpu_name,
+        gpu_vram_mib=gpu_vram,
         inference_time_ms=round(elapsed_ms, 1),
         tta_passes=len(all_preds),
         input_preprocessing=(

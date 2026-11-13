@@ -8,6 +8,8 @@ interface AnalysisDetail {
   wind_effects: string;
   confidence: string;
   inference_device: string;
+  gpu_name: string;
+  gpu_vram_mib: number;
   inference_time_ms: number;
   tta_passes: number;
   input_preprocessing: string;
@@ -288,11 +290,16 @@ export default function Home() {
                 </div>
 
                 {/* Inference Details Grid */}
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-2 gap-3">
                   <DetailCard
                     icon="memory"
-                    label="Device"
-                    value={result.analysis.inference_device}
+                    label="GPU"
+                    value={result.analysis.gpu_name}
+                  />
+                  <DetailCard
+                    icon="developer_board"
+                    label="VRAM Used"
+                    value={`${result.analysis.gpu_vram_mib} MiB`}
                   />
                   <DetailCard
                     icon="timer"

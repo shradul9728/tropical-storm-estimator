@@ -143,6 +143,8 @@ class AnalysisDetail(BaseModel):
     wind_effects: str
     confidence: str
     inference_device: str
+    gpu_name: str
+    gpu_vram_mib: float
     inference_time_ms: float
     tta_passes: int
     input_preprocessing: str

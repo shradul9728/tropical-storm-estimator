@@ -74,6 +74,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 config=config,
                 device=device,
             )
+
+            # Print GPU info prominently so it's visible in logs
+            if device == "cuda":
+                gpu_name = torch.cuda.get_device_name(0)
+                vram_used = torch.cuda.memory_allocated() / 1024 / 1024
+                vram_total = torch.cuda.get_device_properties(0).total_memory / 1024 / 1024
+                print(f"\n{'='*60}")
+                print(f"  GPU MODEL LOADED SUCCESSFULLY")
+                print(f"  Device:     {gpu_name}")
+                print(f"  VRAM Used:  {vram_used:.1f} MiB / {vram_total:.0f} MiB")
+                print(f"  Model:      {app.state.predictor.model_version}")
+                print(f"  Checkpoint: {checkpoint_path}")
+                print(f"{'='*60}\n")
+                app.state.gpu_name = gpu_name
+                app.state.gpu_vram_mib = round(vram_used, 1)
+            else:
+                print(f"\n  Model loaded on CPU (no GPU available)\n")
+                app.state.gpu_name = "CPU"
+                app.state.gpu_vram_mib = 0
+
             logger.info("Model loaded from %s on %s", checkpoint_path, device)
         except Exception as exc:
             app.state.predictor = None
