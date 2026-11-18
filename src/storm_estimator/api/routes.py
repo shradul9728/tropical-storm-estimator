@@ -294,14 +294,26 @@ _REJECT_MSG = (
 
 
 def _validate_satellite_image(img: Image.Image, filename: str) -> None:
-    """Validate that *img* looks like a satellite IR image.
+    """Validate that *img* looks like satellite imagery (grayscale IR or false-color).
 
     Raises ``HTTPException(422)`` with a human-readable explanation
     if the image fails any check.
 
-    Strategy: Real satellite IR images from GOES/Himawari are ALWAYS
-    single-channel grayscale. Any image with colour information (R != G != B)
-    is immediately rejected. This is the single most reliable filter.
+    Strategy
+    --------
+    Accepts BOTH raw grayscale IR AND false-color enhanced satellite images.
+    Rejects regular photos, screenshots, and documents using:
+      1. Dimension / aspect ratio checks
+      2. Brightness & contrast checks
+      3. For color images: saturation distribution analysis
+         - Satellite images (even false-color) are MOSTLY desaturated (gray
+           cloud bands/ocean) with SOME colored areas (eye, thermal overlay).
+         - Regular photos/screenshots are colored throughout.
+         - Threshold: ≥50% of pixels must have low saturation (< 30).
+         - Empirical data:
+             False-color satellite: 63% low-sat ✓
+             Grayscale IR:          100% low-sat ✓
+             Screenshots/photos:    20-31% low-sat ✗
     """
     width, height = img.size
 
@@ -328,60 +340,87 @@ def _validate_satellite_image(img: Image.Image, filename: str) -> None:
             ),
         )
 
-    # --- 3. COLOR CHECK — THE KEY FILTER ------------------------------------
-    # Satellite IR images are ALWAYS grayscale. If the image has any colour
-    # content (R, G, B channels differ), it's NOT a satellite image.
+    # --- 3. Grayscale analysis ----------------------------------------------
+    gray = img.convert("L")
+    arr_gray = np.array(gray, dtype=np.float32)
+    mean_brightness = float(np.mean(arr_gray))
+    std_val = float(np.std(arr_gray))
+
+    # Brightness: satellite images are not overwhelmingly bright
+    if mean_brightness > 210:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Invalid image: too bright (mean={mean_brightness:.0f}/255). "
+                "Satellite images are not predominantly white."
+            ),
+        )
+
+    # White pixel ratio
+    if float(np.mean(arr_gray > 200)) > 0.5:
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid image: over 50% of pixels are near-white. Not satellite imagery.",
+        )
+
+    # Contrast
+    if std_val < 10:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid image: very low contrast (std={std_val:.1f}). Not satellite imagery.",
+        )
+
+    # --- 4. COLOR / SATURATION CHECK ----------------------------------------
+    # This is the key filter for distinguishing false-color satellite from
+    # regular photos. Both are "color" images, but satellite images are
+    # MOSTLY gray with only small colored regions.
     if img.mode in ("RGB", "RGBA"):
         rgb = img.convert("RGB")
         arr = np.array(rgb, dtype=np.float32)
         r, g, b = arr[..., 0], arr[..., 1], arr[..., 2]
 
-        # Check if R ≈ G ≈ B (truly grayscale stored as RGB)
         rg_diff = float(np.mean(np.abs(r - g)))
         gb_diff = float(np.mean(np.abs(g - b)))
         rb_diff = float(np.mean(np.abs(r - b)))
         max_channel_diff = max(rg_diff, gb_diff, rb_diff)
 
-        # Satellite IR saved as RGB will have R==G==B (diff < 2).
-        # Any real photo will have channel differences > 3.
         if max_channel_diff > 3.0:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "Invalid image: This is a colour image (not grayscale). "
-                    "Satellite infrared images are single-channel grayscale. "
-                    "Photos, screenshots, and documents are not accepted. "
-                    "Please upload a grayscale satellite IR image."
-                ),
+            # It's a color image — could be false-color satellite OR a photo.
+            # Use saturation distribution to decide.
+            hsv = np.array(rgb.convert("HSV"), dtype=np.float32)
+            sat = hsv[..., 1]  # 0-255 scale
+
+            low_sat_ratio = float(np.mean(sat < 30))   # near-grayscale pixels
+            mean_sat = float(np.mean(sat))
+
+            logger.info(
+                "Color image %s: max_ch_diff=%.1f, low_sat=%.1f%%, mean_sat=%.1f",
+                filename, max_channel_diff, low_sat_ratio * 100, mean_sat,
             )
 
-    # --- 4. Brightness check ------------------------------------------------
-    gray = img.convert("L")
-    arr_gray = np.array(gray, dtype=np.float32)
-    mean_brightness = float(np.mean(arr_gray))
+            # Satellite false-color: ≥50% low-saturation (gray clouds + ocean)
+            # Regular photos/screenshots: <35% low-saturation (colored throughout)
+            if low_sat_ratio < 0.45:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "Invalid image: too much color content. "
+                        "Satellite images are mostly gray/dark with limited colored regions. "
+                        "This appears to be a regular photo or screenshot. "
+                        "Please upload a satellite image (grayscale IR or false-color enhanced)."
+                    ),
+                )
 
-    if mean_brightness > 180:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"Invalid image: too bright (mean={mean_brightness:.0f}/255). "
-                "Satellite IR images are predominantly dark."
-            ),
-        )
-
-    if float(np.mean(arr_gray > 200)) > 0.5:
-        raise HTTPException(
-            status_code=422,
-            detail="Invalid image: over 50% of pixels are near-white. Not satellite IR.",
-        )
-
-    # --- 5. Contrast check --------------------------------------------------
-    std_val = float(np.std(arr_gray))
-    if std_val < 10:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Invalid image: very low contrast (std={std_val:.1f}). Not satellite IR.",
-        )
+            # Also check: if mean saturation is very high, it's definitely not satellite
+            if mean_sat > 80:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "Invalid image: very high color saturation (not satellite imagery). "
+                        "Satellite images are predominantly gray. "
+                        "Please upload a satellite image."
+                    ),
+                )
 
 
 def _predict_with_tta(

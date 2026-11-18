@@ -47,10 +47,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     config_path = os.getenv("CONFIG_PATH", "configs/baseline.yaml")
     app.state.checkpoint_path = checkpoint_path
 
-    if Path(checkpoint_path).exists() and Path(config_path).exists():
+    if Path(checkpoint_path).exists():
         try:
-            with open(config_path) as f:
-                config = yaml.safe_load(f)
+            # Try loading config from checkpoint first (it stores the exact config used for training)
+            import torch as _torch_tmp
+            _ckpt_peek = _torch_tmp.load(checkpoint_path, map_location="cpu", weights_only=False)
+            if "config" in _ckpt_peek and _ckpt_peek["config"]:
+                config = _ckpt_peek["config"]
+                logger.info("Using config from checkpoint (dropout=%s)", config.get("model", {}).get("dropout"))
+            elif Path(config_path).exists():
+                with open(config_path) as f:
+                    config = yaml.safe_load(f)
+            else:
+                raise FileNotFoundError(f"No config in checkpoint and {config_path} not found")
+            del _ckpt_peek
 
             from ..inference.predict import StormPredictor
 

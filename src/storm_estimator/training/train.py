@@ -79,20 +79,30 @@ class Trainer:
         # Optimizer
         lr = self.training_cfg.get("learning_rate", 1e-3)
         wd = self.training_cfg.get("weight_decay", 1e-4)
-        self.optimizer = torch.optim.Adam(
-            filter(lambda p: p.requires_grad, self.model.parameters()),
-            lr=lr, weight_decay=wd,
-        )
+        opt_name = self.training_cfg.get("optimizer", "adam").lower()
+        params = filter(lambda p: p.requires_grad, self.model.parameters())
+        if opt_name == "adamw":
+            self.optimizer = torch.optim.AdamW(params, lr=lr, weight_decay=wd)
+        else:
+            self.optimizer = torch.optim.Adam(params, lr=lr, weight_decay=wd)
 
         # Scheduler
         epochs = self.training_cfg.get("epochs", 50)
         sched_name = self.training_cfg.get("scheduler", "cosine")
-        if sched_name == "cosine":
+        warmup_epochs = self.training_cfg.get("warmup_epochs", 0)
+        if sched_name == "cosine_warm":
+            # Cosine annealing with warm restarts
+            self.scheduler = torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(
+                self.optimizer, T_0=max(epochs // 4, 10), T_mult=2,
+            )
+        elif sched_name == "cosine":
             self.scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
                 self.optimizer, T_max=epochs,
             )
         else:
             self.scheduler = None
+        self.warmup_epochs = warmup_epochs
+        self.base_lr = lr
 
         # Loss
         loss_name = self.training_cfg.get("loss", "mse")
@@ -181,7 +191,7 @@ class Trainer:
         )
         return metadata
 
-    def train_one_epoch(self) -> float:
+    def train_one_epoch(self, epoch: int = 0) -> float:
         """Run one training epoch.
 
         Returns
@@ -192,6 +202,13 @@ class Trainer:
         self.model.train()
         total_loss = 0.0
         num_batches = 0
+        grad_clip = self.training_cfg.get("gradient_clip", 0.0)
+
+        # Warmup LR
+        if epoch <= self.warmup_epochs and self.warmup_epochs > 0:
+            warmup_factor = epoch / max(self.warmup_epochs, 1)
+            for pg in self.optimizer.param_groups:
+                pg["lr"] = self.base_lr * warmup_factor
 
         for batch in self.train_loader:
             if batch is None:
@@ -207,12 +224,17 @@ class Trainer:
                     predictions = self.model(images)
                     loss = self.criterion(predictions, targets)
                 self.scaler.scale(loss).backward()
+                if grad_clip > 0:
+                    self.scaler.unscale_(self.optimizer)
+                    nn.utils.clip_grad_norm_(self.model.parameters(), grad_clip)
                 self.scaler.step(self.optimizer)
                 self.scaler.update()
             else:
                 predictions = self.model(images)
                 loss = self.criterion(predictions, targets)
                 loss.backward()
+                if grad_clip > 0:
+                    nn.utils.clip_grad_norm_(self.model.parameters(), grad_clip)
                 self.optimizer.step()
 
             total_loss += loss.item()
@@ -281,7 +303,7 @@ class Trainer:
             epoch_start = time.time()
 
             # Train
-            train_loss = self.train_one_epoch()
+            train_loss = self.train_one_epoch(epoch=epoch)
 
             # Validate
             val_result = self.validate()

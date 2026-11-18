@@ -66,7 +66,7 @@ def get_train_transforms(config: dict[str, Any]) -> T.Compose:
     Expected config keys (under ``data``):
         resize: [H, W]
         normalize: str  (``"imagenet"`` | ``"dataset"`` | ``"zero_one"``)
-        augmentation: str  (``"none"`` | ``"hflip"`` | ``"hflip_rot15"``)
+        augmentation: str  (``"none"`` | ``"hflip"`` | ``"hflip_rot15"`` | ``"heavy"``)
     """
     data_cfg = config.get("data", config)
     resize = tuple(data_cfg.get("resize", [224, 224]))
@@ -75,15 +75,33 @@ def get_train_transforms(config: dict[str, Any]) -> T.Compose:
 
     transforms: list[Any] = [
         T.Resize(resize),
-        T.ToTensor(),          # PIL → float32 [0, 1], C×H×W
-        ReplicateChannels(),   # 1-ch → 3-ch if needed
     ]
 
-    # Augmentations (applied *after* ToTensor for consistency)
-    if aug in ("hflip", "hflip_rot15"):
+    # Augmentations applied BEFORE ToTensor (on PIL image)
+    if aug == "heavy":
+        transforms.extend([
+            T.RandomHorizontalFlip(p=0.5),
+            T.RandomVerticalFlip(p=0.5),
+            T.RandomRotation(degrees=180),  # Satellite images: any rotation is valid
+            T.RandomAffine(
+                degrees=0, translate=(0.05, 0.05), scale=(0.9, 1.1)
+            ),
+            T.ColorJitter(brightness=0.2, contrast=0.2),
+            T.GaussianBlur(kernel_size=3, sigma=(0.1, 1.0)),
+        ])
+    elif aug in ("hflip", "hflip_rot15"):
         transforms.append(T.RandomHorizontalFlip(p=0.5))
-    if aug == "hflip_rot15":
-        transforms.append(T.RandomRotation(degrees=15))
+        if aug == "hflip_rot15":
+            transforms.append(T.RandomRotation(degrees=15))
+
+    transforms.extend([
+        T.ToTensor(),          # PIL → float32 [0, 1], C×H×W
+        ReplicateChannels(),   # 1-ch → 3-ch if needed
+    ])
+
+    # Random erasing (cutout) — after ToTensor
+    if aug == "heavy":
+        transforms.append(T.RandomErasing(p=0.3, scale=(0.02, 0.15)))
 
     transforms.append(_resolve_normalize(norm_name))
     return T.Compose(transforms)

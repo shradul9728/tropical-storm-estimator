@@ -1,0 +1,70 @@
+# Maximum Accuracy Training Configuration
+# Improvements over baseline:
+# 1. Heavy augmentations (rotation, flip, blur, brightness, contrast, cutout)
+# 2. Larger input (256x256 instead of 224x224)
+# 3. Huber loss (robust to outliers in labels)
+# 4. AdamW optimizer with cosine warm restart schedule
+# 5. Lower learning rate with longer training
+# 6. Gradient clipping
+# 7. Label smoothing via Huber loss
+
+experiment:
+  name: "resnet18_maxacc_v2"
+  seed: 42
+
+data:
+  manifest_path: "data/manifests/manifest.csv"
+  split_path: "splits/split_v1.json"
+  image_root: "data/raw/"
+  resize: [256, 256]           # Larger input = more detail preserved
+  normalize: "dataset"
+  channels: 3
+  augmentation: "heavy"        # New: heavy augmentations
+
+model:
+  architecture: "resnet18"
+  pretrained: true
+  num_outputs: 1
+  freeze_encoder: false
+  dropout: 0.3                 # New: dropout before final FC
+
+training:
+  batch_size: 32
+  learning_rate: 0.0005        # Lower LR for better convergence
+  weight_decay: 0.001          # Stronger regularization
+  optimizer: "adamw"           # AdamW > Adam for regularization
+  scheduler: "cosine_warm"     # Cosine with warm restarts
+  warmup_epochs: 3             # Warmup for stable start
+  epochs: 80                   # Longer training
+  early_stopping_patience: 15  # More patience
+  loss: "huber"                # Huber loss: robust to noisy labels
+  target_scaling: "none"
+  num_workers: 4
+  precision: "fp16"
+  pin_memory: true
+  gradient_clip: 1.0           # Clip gradients for stability
+
+checkpointing:
+  save_dir: "artifacts/checkpoints/"
+  save_best: true
+  save_last: true
+  metric: "val_rmse"
+  mode: "min"
+
+intensity_bands:
+  - name: "TD"
+    min: 0
+    max: 33
+  - name: "TS"
+    min: 34
+    max: 63
+  - name: "Cat1"
+    min: 64
+    max: 82
+  - name: "Cat2"
+    min: 83
+    max: 95
+  - name: "Cat3+"
+    min: 96
+    max: 999
+

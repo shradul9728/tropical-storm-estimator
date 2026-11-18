@@ -28,6 +28,7 @@ class ResNet18Regressor(nn.Module):
         pretrained: bool = True,
         num_outputs: int = 1,
         freeze_encoder: bool = False,
+        dropout: float = 0.0,
     ) -> None:
         super().__init__()
 
@@ -50,7 +51,17 @@ class ResNet18Regressor(nn.Module):
             backbone.avgpool,
         )
 
-        self.fc = nn.Linear(self.feature_dim, num_outputs)
+        # Regression head with optional dropout
+        if dropout > 0:
+            self.fc = nn.Sequential(
+                nn.Dropout(p=dropout),
+                nn.Linear(self.feature_dim, 256),
+                nn.ReLU(),
+                nn.Dropout(p=dropout * 0.5),
+                nn.Linear(256, num_outputs),
+            )
+        else:
+            self.fc = nn.Linear(self.feature_dim, num_outputs)
 
         if freeze_encoder:
             for param in self.encoder.parameters():
@@ -92,5 +103,6 @@ def build_baseline_model(config: dict[str, Any]) -> ResNet18Regressor:
         pretrained=model_cfg.get("pretrained", True),
         num_outputs=model_cfg.get("num_outputs", 1),
         freeze_encoder=model_cfg.get("freeze_encoder", False),
+        dropout=model_cfg.get("dropout", 0.0),
     )
 

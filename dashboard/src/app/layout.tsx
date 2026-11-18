@@ -3,9 +3,10 @@ import "./globals.css";
 import Header from "@/components/Header";
 
 export const metadata: Metadata = {
-  title: "CYCLONE.AI — Storm Intensity Estimator",
+  title: "CYCLONE.AI — Tropical Storm Intensity Estimator",
   description:
-    "Research tool for estimating tropical storm wind speed from satellite imagery. Not an official forecast system.",
+    "Deep learning research tool for estimating tropical cyclone wind speed from satellite infrared imagery. GPU-accelerated ResNet-18 with TTA. Not an official forecast system.",
+  icons: { icon: "/favicon.ico" },
 };
 
 export default function RootLayout({
@@ -31,9 +32,9 @@ export default function RootLayout({
           rel="stylesheet"
         />
       </head>
-      <body className="bg-background text-on-surface font-body-md min-h-screen selection:bg-primary-container selection:text-on-primary-container">
+      <body className="bg-background text-on-surface font-body-md min-h-screen antialiased selection:bg-primary-container selection:text-on-primary-container">
         <Header />
-        <main className="w-full pt-24 bg-background min-h-screen">
+        <main className="w-full pt-[5.25rem] bg-background min-h-screen">
           {children}
         </main>
       </body>
