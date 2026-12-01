@@ -4,18 +4,23 @@ const nextConfig: NextConfig = {
   // Disable Turbopack — use webpack so PostCSS + Tailwind v4 generates utility classes
   turbopack: undefined,
 
-  async rewrites() {
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-    return [
-      {
-        source: "/api/:path*",
-        destination: `${apiUrl}/api/:path*`,
-      },
-      {
-        source: "/health",
-        destination: `${apiUrl}/health`,
-      },
-    ];
+  serverExternalPackages: ["onnxruntime-node", "sharp"],
+
+  outputFileTracingIncludes: {
+    "/api/v1/predict/upload": ["./model/**/*"],
+    "/api/v1/models/active": ["./model/**/*"],
+    "/health": ["./model/**/*"],
+  },
+
+  outputFileTracingExcludes: {
+    "*": [
+      "node_modules/onnxruntime-node/bin/napi-v*/win32/**",
+      "node_modules/onnxruntime-node/bin/napi-v*/darwin/**",
+      "node_modules/onnxruntime-node/bin/napi-v*/linux/arm64/**",
+      "node_modules/.pnpm/onnxruntime-node*/node_modules/onnxruntime-node/bin/napi-v*/win32/**",
+      "node_modules/.pnpm/onnxruntime-node*/node_modules/onnxruntime-node/bin/napi-v*/darwin/**",
+      "node_modules/.pnpm/onnxruntime-node*/node_modules/onnxruntime-node/bin/napi-v*/linux/arm64/**",
+    ],
   },
 
   images: {

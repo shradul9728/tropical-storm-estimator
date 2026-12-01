@@ -46,3 +46,4 @@ htmlcov/
 *.pt
 *.pth
 *.onnx
+!dashboard/model/best_model.onnx
