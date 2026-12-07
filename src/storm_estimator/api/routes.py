@@ -385,40 +385,41 @@ def _validate_satellite_image(img: Image.Image, filename: str) -> None:
         max_channel_diff = max(rg_diff, gb_diff, rb_diff)
 
         if max_channel_diff > 3.0:
-            # It's a color image — could be false-color satellite OR a photo.
-            # Use saturation distribution to decide.
+            # It's a color image — could be false-color / Dvorak satellite OR a photo.
+            # Satellite false-color images (including rainbow Dvorak IR) combine
+            # grayscale outer clouds (low_sat < 30) with intense pure thermal
+            # colors (sat > 160), and have few mid-saturation natural photo tones
+            # (30 <= sat <= 160). Regular photos and UI screenshots have mostly
+            # mid-saturation colors throughout.
             hsv = np.array(rgb.convert("HSV"), dtype=np.float32)
             sat = hsv[..., 1]  # 0-255 scale
 
-            low_sat_ratio = float(np.mean(sat < 30))   # near-grayscale pixels
+            low_sat_ratio = float(np.mean(sat < 30))   # grayscale clouds / ocean
+            mid_sat_ratio = float(np.mean((sat >= 30) & (sat <= 160)))
             mean_sat = float(np.mean(sat))
 
             logger.info(
-                "Color image %s: max_ch_diff=%.1f, low_sat=%.1f%%, mean_sat=%.1f",
-                filename, max_channel_diff, low_sat_ratio * 100, mean_sat,
+                "Color image %s: max_ch_diff=%.1f, low_sat=%.1f%%, mid_sat=%.1f%%, mean_sat=%.1f",
+                filename, max_channel_diff, low_sat_ratio * 100, mid_sat_ratio * 100, mean_sat,
             )
 
-            # Satellite false-color: ≥50% low-saturation (gray clouds + ocean)
-            # Regular photos/screenshots: <35% low-saturation (colored throughout)
-            if low_sat_ratio < 0.45:
+            if low_sat_ratio < 0.35:
                 raise HTTPException(
                     status_code=422,
                     detail=(
                         "Invalid image: too much color content. "
-                        "Satellite images are mostly gray/dark with limited colored regions. "
+                        "Satellite images contain grayscale cloud bands or dark ocean background. "
                         "This appears to be a regular photo or screenshot. "
                         "Please upload a satellite image (grayscale IR or false-color enhanced)."
                     ),
                 )
 
-            # Also check: if mean saturation is very high, it's definitely not satellite
-            if mean_sat > 80:
+            if mid_sat_ratio > 0.45:
                 raise HTTPException(
                     status_code=422,
                     detail=(
-                        "Invalid image: very high color saturation (not satellite imagery). "
-                        "Satellite images are predominantly gray. "
-                        "Please upload a satellite image."
+                        "Invalid image: natural photo/UI color distribution detected. "
+                        "Please upload a satellite image (grayscale IR or false-color/Dvorak enhanced)."
                     ),
                 )
 

@@ -260,7 +260,7 @@ export async function predictUploadedImage(fileBuffer: Buffer, filename: string)
 
     if (maxChannelDiff > 3.0) {
       let lowSatCount = 0;
-      let satSum = 0;
+      let midSatCount = 0;
       for (let i = 0; i < totalRgbPixels; i++) {
         const r = rgbBuf[i * 3];
         const gCol = rgbBuf[i * 3 + 1];
@@ -268,22 +268,25 @@ export async function predictUploadedImage(fileBuffer: Buffer, filename: string)
         const maxC = Math.max(r, gCol, b);
         const minC = Math.min(r, gCol, b);
         const sat = maxC === 0 ? 0 : (255 * (maxC - minC)) / maxC;
-        satSum += sat;
-        if (sat < 30) lowSatCount++;
+        if (sat < 30) {
+          lowSatCount++;
+        } else if (sat <= 160) {
+          midSatCount++;
+        }
       }
       const lowSatRatio = lowSatCount / totalRgbPixels;
-      const meanSat = satSum / totalRgbPixels;
+      const midSatRatio = midSatCount / totalRgbPixels;
 
-      if (lowSatRatio < 0.45) {
+      if (lowSatRatio < 0.35) {
         throw new ValidationHttpError(
           422,
-          "Invalid image: too much color content. Satellite images are mostly gray/dark with limited colored regions. This appears to be a regular photo or screenshot. Please upload a satellite image (grayscale IR or false-color enhanced)."
+          "Invalid image: too much color content. Satellite images contain grayscale cloud bands or dark ocean background. This appears to be a regular photo or screenshot. Please upload a satellite image (grayscale IR or false-color enhanced)."
         );
       }
-      if (meanSat > 80) {
+      if (midSatRatio > 0.45) {
         throw new ValidationHttpError(
           422,
-          "Invalid image: very high color saturation (not satellite imagery). Satellite images are predominantly gray. Please upload a satellite image."
+          "Invalid image: natural photo/UI color distribution detected. Please upload a satellite image (grayscale IR or false-color/Dvorak enhanced)."
         );
       }
     }
