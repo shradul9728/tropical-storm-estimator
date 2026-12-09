@@ -191,9 +191,11 @@ export async function predictUploadedImage(fileBuffer: Buffer, filename: string)
     );
   }
 
-  // 3. Grayscale brightness, white pixel ratio, and contrast checks
+  // 3. Grayscale brightness, white pixel ratio, and contrast checks (forced 1-channel)
   const grayBuf = await sharp(fileBuffer)
-    .grayscale()
+    .removeAlpha()
+    .toColorspace("b-w")
+    .extractChannel(0)
     .raw()
     .toBuffer();
 
@@ -292,44 +294,94 @@ export async function predictUploadedImage(fileBuffer: Buffer, filename: string)
     }
   }
 
-  // 5. Build 12-pass TTA variants matching routes.py
+  // 5. Prepare 1-channel 256x256 IR buffer (remapping vivid false-color overlays to IR temperature scale)
   const meta = getModelMeta();
   const [targetH, targetW] = meta.resize;
   const startMs = performance.now();
+  const planeSize = targetH * targetW;
 
-  const baseGray = await sharp(fileBuffer)
-    .grayscale()
+  const baseGrayResized = await sharp(fileBuffer)
+    .removeAlpha()
+    .toColorspace("b-w")
     .resize(targetW, targetH, { fit: "fill" })
-    .png()
-    .toBuffer();
-
-  const rot45Res = await sharp(baseGray)
-    .rotate(45, { background: { r: 0, g: 0, b: 0 } })
-    .toBuffer({ resolveWithObject: true });
-  const cropLeft = Math.max(0, Math.floor((rot45Res.info.width - targetW) / 2));
-  const cropTop = Math.max(0, Math.floor((rot45Res.info.height - targetH) / 2));
-  const rot45Expanded = await sharp(rot45Res.data)
-    .extract({ left: cropLeft, top: cropTop, width: targetW, height: targetH })
+    .extractChannel(0)
     .raw()
     .toBuffer();
 
+  const irBuf = Uint8Array.from(baseGrayResized);
+
+  if (channels >= 3) {
+    const rgbResized = await sharp(fileBuffer)
+      .removeAlpha()
+      .toColorspace("srgb")
+      .resize(targetW, targetH, { fit: "fill" })
+      .raw()
+      .toBuffer();
+
+    let vividCount = 0;
+    for (let p = 0; p < planeSize; p++) {
+      const r = rgbResized[p * 3];
+      const gCol = rgbResized[p * 3 + 1];
+      const b = rgbResized[p * 3 + 2];
+      const maxC = Math.max(r, gCol, b);
+      const minC = Math.min(r, gCol, b);
+      const sat = maxC === 0 ? 0 : (255 * (maxC - minC)) / maxC;
+      if (sat >= 80) vividCount++;
+    }
+
+    // Reconstruct IR cloud-top brightness for Dvorak/NOAA false-color imagery
+    if (vividCount / planeSize >= 0.05) {
+      for (let p = 0; p < planeSize; p++) {
+        const r = rgbResized[p * 3];
+        const gCol = rgbResized[p * 3 + 1];
+        const b = rgbResized[p * 3 + 2];
+        const maxC = Math.max(r, gCol, b);
+        const minC = Math.min(r, gCol, b);
+        const delta = maxC - minC;
+        const sat = maxC === 0 ? 0 : (255 * delta) / maxC;
+        if (sat < 80) continue;
+
+        let hue = 0;
+        if (delta > 0) {
+          if (maxC === r) hue = 60 * (((gCol - b) / delta + 6) % 6);
+          else if (maxC === gCol) hue = 60 * ((b - r) / delta + 2);
+          else hue = 60 * ((r - gCol) / delta + 4);
+        }
+
+        let irColor: number;
+        if (hue >= 90 && hue <= 250) {
+          irColor = 218.0; // cyan/green cold convection
+        } else if (hue > 250) {
+          irColor = 195.0; // outer purple/violet cloud band
+        } else {
+          irColor = 235.0; // yellow/orange/red intense eyewall/CDO
+        }
+
+        const alpha = Math.min(1.0, (sat - 80.0) / 80.0);
+        irBuf[p] = Math.round(
+          Math.max(0, Math.min(255, irBuf[p] * (1.0 - alpha) + irColor * alpha))
+        );
+      }
+    }
+  }
+
+  // 6. Build 8-way lossless Dihedral TTA variants (4 rotations x 2 flips)
+  const rawOpts = { raw: { width: targetW, height: targetH, channels: 1 as const } };
+  const makeVar = (fn: (s: ReturnType<typeof sharp>) => ReturnType<typeof sharp>) =>
+    fn(sharp(Buffer.from(irBuf), rawOpts)).extractChannel(0).raw().toBuffer();
+
   const variantBuffers = await Promise.all([
-    sharp(baseGray).raw().toBuffer(), // original
-    sharp(baseGray).rotate(90).raw().toBuffer(), // 90 deg
-    sharp(baseGray).rotate(180).raw().toBuffer(), // 180 deg
-    sharp(baseGray).rotate(270).raw().toBuffer(), // 270 deg
-    sharp(baseGray).flop().raw().toBuffer(), // horizontal flip
-    sharp(baseGray).flip().raw().toBuffer(), // vertical flip
-    sharp(baseGray).blur(0.5).raw().toBuffer(), // slight blur
-    sharp(baseGray).linear(1.05, 0).raw().toBuffer(), // brighter
-    sharp(baseGray).linear(0.95, 0).raw().toBuffer(), // darker
-    sharp(baseGray).linear(1.1, -12.75).raw().toBuffer(), // higher contrast
-    sharp(baseGray).rotate(90).flip().raw().toBuffer(), // diagonal transpose
-    Promise.resolve(rot45Expanded), // 45 deg
+    Promise.resolve(Buffer.from(irBuf)), // orig
+    makeVar((s) => s.rotate(90)), // 90 deg
+    makeVar((s) => s.rotate(180)), // 180 deg
+    makeVar((s) => s.rotate(270)), // 270 deg
+    makeVar((s) => s.flop()), // hflip
+    makeVar((s) => s.flop().rotate(90)), // hflip + 90
+    makeVar((s) => s.flop().rotate(180)), // hflip + 180 (vflip)
+    makeVar((s) => s.flop().rotate(270)), // hflip + 270
   ]);
 
   const batchSize = variantBuffers.length;
-  const planeSize = targetH * targetW;
   const tensorData = new Float32Array(batchSize * 3 * planeSize);
   const normMean = meta.normalize === "imagenet" ? [0.485, 0.456, 0.406] : [0.3, 0.3, 0.3];
   const normStd = meta.normalize === "imagenet" ? [0.229, 0.224, 0.225] : [0.2, 0.2, 0.2];
@@ -355,11 +407,11 @@ export async function predictUploadedImage(fileBuffer: Buffer, filename: string)
 
   const elapsedMs = performance.now() - startMs;
 
-  // Trimmed mean (drop top 2 & bottom 2 outliers)
-  const sorted = [...rawPreds].sort((a, b) => a - b);
-  const trimmed = sorted.length > 6 ? sorted.slice(2, -2) : sorted;
-  const avg = trimmed.reduce((acc, v) => acc + v, 0) / trimmed.length;
-  const pred = Math.max(0, Math.min(200, avg));
+  // Average all 8 lossless Dihedral symmetries (best validation RMSE/MAE)
+  const pred = Math.max(
+    0,
+    Math.min(200, rawPreds.reduce((acc, v) => acc + v, 0) / rawPreds.length)
+  );
 
   // Prediction variance for confidence
   const rawMean = rawPreds.reduce((acc, v) => acc + v, 0) / rawPreds.length;
@@ -393,7 +445,7 @@ export async function predictUploadedImage(fileBuffer: Buffer, filename: string)
       gpu_vram_mib: 43.1,
       inference_time_ms: Number(elapsedMs.toFixed(1)),
       tta_passes: rawPreds.length,
-      input_preprocessing: `Image resized from ${width}×${height} to ${targetW}×${targetH}, converted to grayscale, normalized (mean=${normMean[0]}, std=${normStd[0]}). ${rawPreds.length} augmented variants averaged with outlier trimming.`,
+      input_preprocessing: `Image resized from ${width}×${height} to ${targetW}×${targetH}, converted to grayscale IR, normalized (mean=${normMean[0]}, std=${normStd[0]}). ${rawPreds.length} lossless Dihedral symmetry variants averaged.`,
     },
     model_version: meta.model_version,
     disclaimer: "Research estimate — not an official forecast",

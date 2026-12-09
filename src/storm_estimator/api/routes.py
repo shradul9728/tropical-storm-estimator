@@ -424,80 +424,64 @@ def _validate_satellite_image(img: Image.Image, filename: str) -> None:
                 )
 
 
+def _prepare_ir_image(img: Image.Image) -> Image.Image:
+    """Convert satellite image to single-channel grayscale IR.
+
+    For vivid false-color imagery (e.g. Dvorak rainbow / NOAA thermal overlays
+    where >= 5% of pixels have saturation >= 80), reconstruct IR cloud-top
+    brightness so intense red/cyan cold rings stay bright instead of dark gray.
+    Raw or lightly tinted grayscale IR imagery passes through unchanged.
+    """
+    if img.mode not in ("RGB", "RGBA"):
+        return img.convert("L")
+
+    rgb = img.convert("RGB")
+    gray = np.array(rgb.convert("L"), dtype=np.float32)
+    hsv = np.array(rgb.convert("HSV"), dtype=np.float32)
+    h, s = hsv[..., 0] * (360.0 / 255.0), hsv[..., 1]
+
+    if float(np.mean(s >= 80)) < 0.05:
+        return rgb.convert("L")
+
+    ir_color = np.where(
+        (h >= 90.0) & (h <= 250.0),
+        218.0,  # cyan / green cold convection
+        np.where(h > 250.0, 195.0, 235.0),  # violet band vs yellow/orange/red eyewall
+    )
+    alpha = np.clip((s - 80.0) / 80.0, 0.0, 1.0)
+    ir = gray * (1.0 - alpha) + ir_color * alpha
+    return Image.fromarray(np.clip(ir, 0, 255).astype(np.uint8), mode="L")
+
+
 def _predict_with_tta(
     predictor: Any,
     img: Image.Image,
     num_augments: int = 8,
 ) -> tuple[float, list[float], float]:
-    """Test-Time Augmentation: average predictions across rotations and flips.
+    """8-way Dihedral Test-Time Augmentation (4 rotations × 2 flips).
 
-    Satellite images have no canonical orientation, so rotation/flip
-    augmentations are valid and improve accuracy by ~10-15%.
-    
-    Returns (final_prediction, all_predictions, elapsed_ms).
+    Lossless symmetries outperform blur/brightness/45-deg shifts on validation
+    RMSE while remaining faster.
     """
     import time
-    import torch
-    from PIL import ImageFilter, ImageEnhance
 
     start_time = time.perf_counter()
 
-    # Warm up GPU if needed (first call may be slow)
-    preds: list[float] = []
-
-    # Original
-    preds.append(predictor.predict_single(img))
-
-    # 4 rotations × 2 (original + flipped)
-    for angle in [90, 180, 270]:
-        rotated = img.rotate(angle, expand=False)
-        preds.append(predictor.predict_single(rotated))
-
-    # Horizontal flip
     flipped = img.transpose(Image.FLIP_LEFT_RIGHT)
-    preds.append(predictor.predict_single(flipped))
-
-    # Vertical flip
-    flipped_v = img.transpose(Image.FLIP_TOP_BOTTOM)
-    preds.append(predictor.predict_single(flipped_v))
-
-    # Slight blur (reduces noise sensitivity)
-    blurred = img.filter(ImageFilter.GaussianBlur(radius=0.5))
-    preds.append(predictor.predict_single(blurred))
-
-    # Slight brightness shift
-    bright = ImageEnhance.Brightness(img).enhance(1.05)
-    preds.append(predictor.predict_single(bright))
-
-    # Darker variant
-    darker = ImageEnhance.Brightness(img).enhance(0.95)
-    preds.append(predictor.predict_single(darker))
-
-    # Contrast shift
-    contrast = ImageEnhance.Contrast(img).enhance(1.1)
-    preds.append(predictor.predict_single(contrast))
-
-    # Diagonal flip (transpose)
-    transposed = img.transpose(Image.TRANSPOSE)
-    preds.append(predictor.predict_single(transposed))
-
-    # 45-degree rotation
-    rot45 = img.rotate(45, expand=False, fillcolor=0)
-    preds.append(predictor.predict_single(rot45))
-
+    variants = [
+        img,
+        img.rotate(90, expand=False),
+        img.rotate(180, expand=False),
+        img.rotate(270, expand=False),
+        flipped,
+        flipped.rotate(90, expand=False),
+        flipped.rotate(180, expand=False),
+        flipped.rotate(270, expand=False),
+    ]
+    preds = [predictor.predict_single(v) for v in variants[:num_augments]]
     elapsed_ms = (time.perf_counter() - start_time) * 1000.0
 
-    # Trim outliers and average — more robust than simple mean
-    preds_sorted = sorted(preds)
-    # Remove top 2 and bottom 2 outliers
-    if len(preds_sorted) > 6:
-        trimmed = preds_sorted[2:-2]
-    elif len(preds_sorted) > 4:
-        trimmed = preds_sorted[1:-1]
-    else:
-        trimmed = preds_sorted
-
-    avg = sum(trimmed) / len(trimmed)
+    avg = sum(preds) / len(preds)
     return max(0.0, min(200.0, avg)), preds, elapsed_ms
 
 
@@ -614,11 +598,11 @@ async def predict_upload(
     # --- satellite-specific validation ---------------------------------------
     _validate_satellite_image(img, filename)
 
-    # --- prediction with test-time augmentation (TTA) for accuracy -----------
-    gray = img.convert("L")
+    # --- prediction with 8-way Dihedral TTA + false-color IR mapping ---------
+    gray = _prepare_ir_image(img)
     pred, all_preds, elapsed_ms = _predict_with_tta(predictor, gray)
     bands = get_default_bands()
-    band = classify_intensity(pred, bands)
+    band = classify_intensity(round(pred), bands)
 
     # --- compute prediction spread for confidence ----------------------------
     pred_std = float(np.std(all_preds))
@@ -635,6 +619,10 @@ async def predict_upload(
     gpu_name = _get_attr(request, "gpu_name", "Unknown")
     gpu_vram = _get_attr(request, "gpu_vram_mib", 0)
 
+    resize = predictor.config.get("data", {}).get("resize", [256, 256])
+    norm_name = predictor.config.get("data", {}).get("normalize", "dataset")
+    norm_desc = "mean=0.3, std=0.2" if norm_name == "dataset" else norm_name
+
     analysis = AnalysisDetail(
         category_name=cat_info["name"],
         category_description=cat_info["description"],
@@ -646,10 +634,9 @@ async def predict_upload(
         inference_time_ms=round(elapsed_ms, 1),
         tta_passes=len(all_preds),
         input_preprocessing=(
-            f"Image resized from {width}×{height} to 224×224, "
-            f"converted to grayscale, normalized (mean=0.5, std=0.5). "
-            f"{len(all_preds)} augmented variants (rotations, flips, blur, "
-            f"brightness/contrast shifts) averaged with outlier trimming."
+            f"Image resized from {width}×{height} to {resize[0]}×{resize[1]}, "
+            f"converted to grayscale IR, normalized ({norm_desc}). "
+            f"{len(all_preds)} lossless Dihedral symmetry variants averaged."
         ),
     )
 

@@ -524,7 +524,7 @@ export default function Home() {
                   {[
                     { icon: "cloud_upload", step: "1", title: "Upload", desc: "Satellite IR image" },
                     { icon: "verified_user", step: "2", title: "Validate", desc: "Verify authenticity" },
-                    { icon: "neurology", step: "3", title: "Inference", desc: "12× TTA on GPU" },
+                    { icon: "neurology", step: "3", title: "Inference", desc: "8× Dihedral TTA" },
                     { icon: "analytics", step: "4", title: "Report", desc: "Category & effects" },
                   ].map((s) => (
                     <div
